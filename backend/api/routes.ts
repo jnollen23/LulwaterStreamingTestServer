@@ -1,7 +1,8 @@
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
+import { getOrCreateAccount, isTier, setTier, tierOf } from '../shared/accounts.js';
 import type { User } from '../shared/auth.js';
 import { addLike, getTrack, listReadyTracks, toListItem, toPublic } from '../shared/catalog.js';
-import { recordListen, startListen, type Tier } from '../shared/plays.js';
+import { recordListen, startListen } from '../shared/plays.js';
 import { signedStreamCookies } from '../shared/signing.js';
 import { getStreamingMode, type StreamingMode } from '../shared/streamingMode.js';
 import { signedPlaylist } from './playlist.js';
@@ -42,12 +43,9 @@ function body(event: APIGatewayProxyEventV2): Record<string, unknown> {
   }
 }
 
-// TODO(accounts): read the listener's plan from their account once sign-in exists; everyone is Free until then.
-const tierOf = (_user: User | null): Tier => 'free';
-
 /** The spend switch as it applies to this listener: subscribers always get 'normal'. */
 async function modeFor(user: User | null): Promise<StreamingMode> {
-  return tierOf(user) === 'free' ? getStreamingMode() : 'normal';
+  return (await tierOf(user)) === 'free' ? getStreamingMode() : 'normal';
 }
 
 /** Spend switch 'off': the website shows a friendly "paused for today" message for this code. */
@@ -61,7 +59,26 @@ export const routes: Route[] = [
     method: 'GET',
     path: '/api/me',
     requireAuth: false,
-    handler: async ({ user }) => json(200, { user }),
+    // The listener and their plan. Anonymous: { user: null, tier: 'free' }. The website reads the plan only from here.
+    handler: async ({ user }) => {
+      if (!user) return json(200, { user: null, tier: 'free' });
+      const account = await getOrCreateAccount(user);
+      return json(200, { user: { id: user.id, email: account.email ?? user.email }, tier: account.tier });
+    },
+  },
+  {
+    // TODO(payments): PRETEND checkout for the test site. Anyone signed in can pick any plan for free, so this only
+    // works while MOCK_PAYMENTS (infra/constants.ts) is on. Turn it off when the payment provider's webhook arrives.
+    method: 'POST',
+    path: '/api/me/plan',
+    requireAuth: true,
+    handler: async ({ event, user }) => {
+      if (process.env.MOCK_PAYMENTS !== 'true') return json(404, { error: 'Not found' });
+      const tier = body(event).tier;
+      if (!isTier(tier)) return json(400, { error: 'tier must be free, basic, premium or corporate' });
+      const account = await setTier(user!, tier);
+      return json(200, { user: { id: user!.id, email: account.email ?? user!.email }, tier: account.tier });
+    },
   },
   {
     method: 'GET',
@@ -126,7 +143,7 @@ export const routes: Route[] = [
       if (typeof trackId !== 'string') return json(400, { error: 'trackId required' });
       const track = await getTrack(trackId);
       if (!track || track.status !== 'READY') return json(404, { error: 'Track not found' });
-      return json(200, { playId: await startListen(track, tierOf(user)) });
+      return json(200, { playId: await startListen(track, await tierOf(user)) });
     },
   },
   {

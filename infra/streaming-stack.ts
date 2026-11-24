@@ -8,6 +8,7 @@ import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as cwActions from 'aws-cdk-lib/aws-cloudwatch-actions';
+import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as events from 'aws-cdk-lib/aws-events';
@@ -22,6 +23,7 @@ import * as sns from 'aws-cdk-lib/aws-sns';
 import * as subs from 'aws-cdk-lib/aws-sns-subscriptions';
 import {
   DEGRADED_AT_GB_PER_DAY,
+  MOCK_PAYMENTS,
   OFF_AT_GB_PER_DAY,
   SIGNING_KEY_PARAM,
   ALERT_EMAILS,
@@ -78,6 +80,50 @@ export class StreamingStack extends Stack {
       removalPolicy: RemovalPolicy.RETAIN,
     });
 
+    // Listener accounts: one row per Cognito user with their plan (backend/shared/accounts.ts). RETAIN + PITR:
+    // this is who has paid for what.
+    const accountsTable = new dynamodb.TableV2(this, 'AccountsTable', {
+      partitionKey: { name: 'userId', type: dynamodb.AttributeType.STRING },
+      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+      removalPolicy: RemovalPolicy.RETAIN,
+    });
+
+    // ---------- Accounts: sign-up / sign-in (Cognito) ----------
+    // Accounts are only for subscribers, playlists, favorites and buying; free listening stays anonymous.
+    // The website's own Account screen signs people in (no redirect to an AWS page), and keeps the sign-in in
+    // memory only: no cookies or local storage, so a reload signs the listener out.
+    const userPool = new cognito.UserPool(this, 'Listeners', {
+      featurePlan: cognito.FeaturePlan.LITE, // first 10,000 monthly active users are free
+      selfSignUpEnabled: true,
+      signInAliases: { email: true },
+      signInCaseSensitive: false,
+      autoVerify: { email: true }, // sign-up emails a 6-digit code
+      standardAttributes: { email: { required: true, mutable: true } },
+      // Kept simple for an older audience: length matters more than symbol rules.
+      passwordPolicy: {
+        minLength: 8, requireLowercase: false, requireUppercase: false, requireDigits: false, requireSymbols: false,
+      },
+      accountRecovery: cognito.AccountRecovery.EMAIL_ONLY,
+      // TODO(client): codes come from Cognito's own sender (no-reply@verificationemail.com, about 50 emails a day).
+      // Before going live, send them from a Lullwater address through SES.
+      userVerification: {
+        emailSubject: 'Your Lullwater Studios code',
+        emailBody: 'Your Lullwater Studios code is {####}',
+        emailStyle: cognito.VerificationEmailStyle.CODE,
+      },
+      deletionProtection: true,
+      removalPolicy: RemovalPolicy.RETAIN, // never lose listener accounts on `cdk destroy`
+    });
+    const userPoolClient = userPool.addClient('Website', {
+      authFlows: { userPassword: true }, // the website sends email + password straight to Cognito over HTTPS
+      generateSecret: false, // browser app: it couldn't keep a secret anyway
+      preventUserExistenceErrors: true, // "wrong email or password" never reveals which accounts exist
+      enableTokenRevocation: true, // Log out cancels the sign-in for good
+      idTokenValidity: Duration.hours(1),
+      accessTokenValidity: Duration.hours(1),
+      refreshTokenValidity: Duration.days(30),
+    });
+
     // ---------- Stream signing key ----------
     const publicKeyFile = path.join(root, 'keys', 'public_key.pem');
     if (!existsSync(publicKeyFile)) {
@@ -122,8 +168,13 @@ export class StreamingStack extends Stack {
         MEDIA_BUCKET: mediaBucket.bucketName,
         PLAYS_TABLE: playsTable.tableName,
         STREAMING_MODE_PARAM,
+        ACCOUNTS_TABLE: accountsTable.tableName,
+        USER_POOL_ID: userPool.userPoolId,
+        USER_POOL_CLIENT_ID: userPoolClient.userPoolClientId,
+        MOCK_PAYMENTS: String(MOCK_PAYMENTS),
       },
     });
+    accountsTable.grantReadWriteData(apiFn);
     tracksTable.grantReadData(apiFn);
     playsTable.grantReadWriteData(apiFn);
     apiFn.addToRolePolicy(new iam.PolicyStatement({
@@ -284,7 +335,15 @@ export class StreamingStack extends Stack {
     }
 
     new s3deploy.BucketDeployment(this, 'DeploySite', {
-      sources: [s3deploy.Source.asset(path.join(root, 'frontend/dist'))],
+      sources: [
+        s3deploy.Source.asset(path.join(root, 'frontend/dist')),
+        // Read by frontend/src/auth/AuthContext.tsx at start-up; without it the site runs with accounts switched off.
+        s3deploy.Source.jsonData('auth-config.json', {
+          region: this.region,
+          userPoolId: userPool.userPoolId,
+          clientId: userPoolClient.userPoolClientId,
+        }),
+      ],
       destinationBucket: siteBucket,
       distribution,
       distributionPaths: ['/*'],
@@ -297,6 +356,8 @@ export class StreamingStack extends Stack {
       description: 'Upload FLAC files into the raw/ folder of this bucket',
     });
     new CfnOutput(this, 'TracksTableName', { value: tracksTable.tableName });
+    new CfnOutput(this, 'AccountsTableName', { value: accountsTable.tableName });
+    new CfnOutput(this, 'UserPoolId', { value: userPool.userPoolId, description: 'Listener accounts (Cognito)' });
     new CfnOutput(this, 'PlaysTableName', {
       value: playsTable.tableName,
       description: 'Royalty play log; npm run royalty-report -- <yyyy-mm> reads it',

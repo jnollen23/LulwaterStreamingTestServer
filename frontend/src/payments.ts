@@ -1,3 +1,4 @@
+import { setPlan } from './api';
 import type { Tier } from './tiers';
 
 export type CheckoutResult = { ok: true; tier: Tier } | { ok: false; error: string };
@@ -16,8 +17,13 @@ const MOCK_CHECKOUT_MS = 500;
  *   3. The provider charges monthly on its own and tells our backend (webhook) when a subscription starts, renews,
  *      fails or is cancelled; the backend stores only the provider's customer id and the current tier.
  *   4. The provider's return URL brings the listener back here, and the app reads the tier from GET /api/me.
+ * Until then the pretend payment saves the plan on the server directly (POST /api/me/plan, test site only).
  */
-export async function startCheckout(tier: Tier): Promise<CheckoutResult> {
+export async function startCheckout(tier: Tier, getToken: () => Promise<string | null>): Promise<CheckoutResult> {
   await new Promise((resolve) => setTimeout(resolve, MOCK_CHECKOUT_MS));
-  return { ok: true, tier };
+  try {
+    return { ok: true, tier: (await setPlan(tier, getToken)).tier };
+  } catch {
+    return { ok: false, error: "We couldn't save your new plan. Please try again." };
+  }
 }

@@ -12,7 +12,7 @@ FLAC -> S3 raw/ -> Ingest Lambda ──> ffmpeg (in the same Lambda) -> S3 strea
                DynamoDB catalog: PROCESSING -> READY (or ERROR)
                      cover art -> S3 art/<id>.jpg
 
-LISTENING (no login)
+LISTENING (free: no login; subscribers sign in on the Account tab)
 Browser -> CloudFront ─┬─ /          website (React, S3)
                        ├─ /api/*     API Gateway -> API Lambda -> DynamoDB
                        ├─ /stream/*  HLS audio (signed links from /api/tracks/<id>/hls/*.m3u8; no cookies)
@@ -24,7 +24,7 @@ Browser -> CloudFront ─┬─ /          website (React, S3)
 | `infra/` | CDK: the blueprint for every AWS resource (`streaming-stack.ts`) |
 | `backend/api/` | API Lambda: track list, track detail, play (issues stream cookies) |
 | `backend/ingest/` | Runs when a FLAC lands in `raw/`: tags, cover art, ffmpeg HLS transcode, marks READY/ERROR |
-| `backend/shared/` | Catalog (DynamoDB), stream cookie signing, **auth hook** |
+| `backend/shared/` | Catalog (DynamoDB), stream cookie signing, sign-in check (`auth.ts`), listener plans (`accounts.ts`) |
 | `frontend/` | React + hls.js website and player |
 | `scripts/setup-keys.ts` | Creates the key pair CloudFront uses to verify stream cookies |
 | `scripts/fetch-ffmpeg.ts` | Downloads the static ffmpeg build the ingest Lambda runs (`layers/ffmpeg/`) |
@@ -84,19 +84,28 @@ Title, Artist and Genre are required. Several genres/artists/producers are separ
 
 **If a track never shows up:** open DynamoDB, then the `TracksTableName` table, and find the item. `status` will be `ERROR` with an `error` message. The Lambda logs are in CloudWatch (`/aws/lambda/StreamingWebsite-IngestFn…`); ffmpeg's last lines of output are included in the `error` message.
 
-## Login hooks (not active)
+## Accounts (sign-in)
 
-Everything is open to the public. These are the places to change once login is added:
+Free listening stays anonymous. Accounts are for subscribers (and later playlists, favorites and buying).
 
-| File | What to change |
-|---|---|
-| `backend/shared/auth.ts` | `getUser()`: verify the bearer token and return the user |
-| `backend/api/routes.ts` | Set `requireAuth: true` on routes that should need login |
-| `frontend/src/auth/AuthContext.tsx` | Swap the anonymous provider for the real one (e.g. Cognito) |
-| `frontend/src/config.ts` | `AUTH_ENABLED = true` shows Log in / Log out |
-| `infra/streaming-stack.ts` | Add a Cognito user pool |
-
-The frontend already sends `Authorization: Bearer <token>` once `getToken()` returns one.
+- **Sign-in:** a Cognito user pool (`Listeners` in `infra/streaming-stack.ts`). The website's Account tab has its own
+  forms (create account, 6-digit email code, sign in, forgot password) and talks to Cognito directly; there's no
+  redirect to an AWS page. Passwords: at least 8 characters, no other rules.
+- **No browser storage:** the sign-in is held in memory only (the client's no-cookies rule), so reloading the page
+  signs the listener out. Free listening is unaffected.
+- **Plans live on the server:** the `AccountsTableName` table has one row per account (`userId` = Cognito `sub`,
+  `email`, `tier`). `GET /api/me` returns `{ user, tier }`; the website never decides the plan itself. Routes use
+  `tierOf(user)` from `backend/shared/accounts.ts` (spend switch, play log).
+- **Pretend payments:** while `MOCK_PAYMENTS` is `true` in `infra/constants.ts`, Subscribe saves the plan through
+  `POST /api/me/plan` with no payment. Anyone signed in can give themselves any plan, so turn it off before going
+  live; the payment provider's webhook will call `setTier()` instead.
+- **Change a plan by hand:** DynamoDB console, then the accounts table, then edit the listener's `tier`
+  (`free` / `basic` / `premium` / `corporate`). Takes effect on their next request.
+- **Codes are emailed by Cognito's own sender** (no-reply@verificationemail.com, about 50 a day). Switch to SES with a
+  Lullwater address before launch.
+- **Local dev:** `npm --prefix frontend run dev:mock` fakes Cognito in memory; the email code is always `123456`.
+  Against the deployed site (`SITE_URL=...`), `/auth-config.json` is proxied so real sign-in works.
+- `requireAuth: true` on a route in `backend/api/routes.ts` makes it reject anonymous callers with 401.
 
 ## Website layout
 

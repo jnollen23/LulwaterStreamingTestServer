@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { handler } from '../../backend/api/handler.js';
 import { signedPlaylist } from '../../backend/api/playlist.js';
 import { matchRoute } from '../../backend/api/routes.js';
+import { getOrCreateAccount, setTier, tierOf } from '../../backend/shared/accounts.js';
+import { getUser } from '../../backend/shared/auth.js';
 import { addLike, getTrack, listReadyTracks, type Track } from '../../backend/shared/catalog.js';
 import { recordListen, startListen } from '../../backend/shared/plays.js';
 import { signedStreamCookies } from '../../backend/shared/signing.js';
@@ -19,6 +21,21 @@ vi.mock('../../backend/shared/plays.js', () => ({ startListen: vi.fn(), recordLi
 vi.mock('../../backend/shared/signing.js', () => ({ signedStreamCookies: vi.fn() }));
 vi.mock('../../backend/shared/streamingMode.js', () => ({ getStreamingMode: vi.fn() }));
 vi.mock('../../backend/api/playlist.js', () => ({ signedPlaylist: vi.fn() }));
+vi.mock('../../backend/shared/auth.js', () => ({ getUser: vi.fn() }));
+vi.mock('../../backend/shared/accounts.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../backend/shared/accounts.js')>()),
+  getOrCreateAccount: vi.fn(),
+  setTier: vi.fn(),
+  tierOf: vi.fn(),
+}));
+
+const LISTENER = { id: 'u1', email: 'pat@example.com' };
+/** Makes the next requests come from a signed-in listener on `tier`. */
+function signedIn(tier: 'free' | 'basic' | 'premium' | 'corporate') {
+  vi.mocked(getUser).mockResolvedValue(LISTENER);
+  vi.mocked(tierOf).mockResolvedValue(tier);
+  vi.mocked(getOrCreateAccount).mockResolvedValue({ userId: 'u1', email: LISTENER.email, tier, createdAt: '2026-11-24' });
+}
 
 const track = (over: Partial<Track> = {}): Track => ({
   trackId: 't1', title: 'Song', status: 'READY', sourceKey: 'raw/song.flac', createdAt: '2026-11-01',
@@ -40,6 +57,8 @@ async function call(method: string, path: string, body?: unknown, base64 = false
 }
 
 beforeEach(() => {
+  vi.mocked(getUser).mockResolvedValue(null);
+  vi.mocked(tierOf).mockResolvedValue('free');
   vi.mocked(getTrack).mockResolvedValue(track());
   vi.mocked(getStreamingMode).mockResolvedValue('normal');
 });
@@ -219,5 +238,73 @@ describe('POST /api/plays/{playId}', () => {
   it('404s an unknown or expired listen', async () => {
     vi.mocked(recordListen).mockResolvedValue(false);
     expect((await call('POST', '/api/plays/p1', { seconds: 42 })).statusCode).toBe(404);
+  });
+});
+
+describe('GET /api/me', () => {
+  it('is Free with no user when signed out, without touching the accounts table', async () => {
+    const res = await call('GET', '/api/me');
+    expect(res.json).toEqual({ user: null, tier: 'free' });
+    expect(getOrCreateAccount).not.toHaveBeenCalled();
+  });
+
+  it("returns the signed-in listener's plan from their account", async () => {
+    signedIn('premium');
+    const res = await call('GET', '/api/me');
+    expect(res.statusCode).toBe(200);
+    expect(res.json).toEqual({ user: LISTENER, tier: 'premium' });
+  });
+});
+
+describe('POST /api/me/plan (pretend checkout)', () => {
+  beforeEach(() => { vi.stubEnv('MOCK_PAYMENTS', 'true'); });
+
+  it('needs a signed-in listener', async () => {
+    const res = await call('POST', '/api/me/plan', { tier: 'basic' });
+    expect(res.statusCode).toBe(401);
+    expect(setTier).not.toHaveBeenCalled();
+  });
+
+  it('is switched off unless MOCK_PAYMENTS is on', async () => {
+    vi.stubEnv('MOCK_PAYMENTS', 'false');
+    signedIn('free');
+    expect((await call('POST', '/api/me/plan', { tier: 'corporate' })).statusCode).toBe(404);
+    expect(setTier).not.toHaveBeenCalled();
+  });
+
+  it('rejects plans that do not exist', async () => {
+    signedIn('free');
+    expect((await call('POST', '/api/me/plan', { tier: 'gold' })).statusCode).toBe(400);
+    expect((await call('POST', '/api/me/plan', {})).statusCode).toBe(400);
+  });
+
+  it('saves the plan and returns it', async () => {
+    signedIn('free');
+    vi.mocked(setTier).mockResolvedValue({ userId: 'u1', email: LISTENER.email, tier: 'basic', createdAt: '2026-11-24' });
+    const res = await call('POST', '/api/me/plan', { tier: 'basic' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json).toEqual({ user: LISTENER, tier: 'basic' });
+    expect(setTier).toHaveBeenCalledWith(LISTENER, 'basic');
+  });
+});
+
+describe('plans and the spend switch', () => {
+  it('lets subscribers keep listening while free listening is paused', async () => {
+    vi.mocked(getStreamingMode).mockResolvedValue('off');
+    signedIn('basic');
+    expect((await call('POST', '/api/tracks/t1/play')).statusCode).toBe(200);
+  });
+
+  it('still pauses signed-in listeners on the Free plan', async () => {
+    vi.mocked(getStreamingMode).mockResolvedValue('off');
+    signedIn('free');
+    expect((await call('POST', '/api/tracks/t1/play')).statusCode).toBe(503);
+  });
+
+  it("logs plays under the listener's plan", async () => {
+    signedIn('premium');
+    vi.mocked(startListen).mockResolvedValue('p1');
+    await call('POST', '/api/plays', { trackId: 't1' });
+    expect(startListen).toHaveBeenCalledWith(expect.anything(), 'premium');
   });
 });

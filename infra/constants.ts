@@ -35,3 +35,10 @@ export const OFF_AT_GB_PER_DAY = 75;
  *  until that link is clicked.
  *  TODO(client): test address for now (2026-11-06) — switch to the real address(es) before going live. */
 export const ALERT_EMAILS = ['jacob.nollen@hotmail.com'];
+
+/**
+ * TODO(payments): while true, the website's Subscribe buttons skip real payment and set the plan straight away
+ * (POST /api/me/plan), so the test site can show every plan. Anyone signed in can then give themselves any plan
+ * for free, so set this to false before going live and let the payment provider's webhook set plans instead.
+ */
+export const MOCK_PAYMENTS = true;

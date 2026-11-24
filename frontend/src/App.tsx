@@ -8,7 +8,6 @@ import { GenrePicker } from './components/GenrePicker';
 import { HomeScreen } from './components/HomeScreen';
 import { AboutScreen, BuyScreen, SongInfoDialog, TermsDialog } from './components/InfoScreens';
 import { AccountScreen } from './components/AccountScreen';
-import type { Tier } from './tiers';
 import { NowPlayingScreen, SONG_PARAM, type LoopMode } from './components/NowPlayingScreen';
 import { BackIcon, BagIcon, HomeIcon, InfoIcon, MoonIcon, SearchIcon, SunIcon, UserIcon } from './components/Icons';
 
@@ -39,9 +38,6 @@ export function App() {
   const [songInfoOpen, setSongInfoOpen] = useState(false);
   // Why the listener was sent to the Account tab (e.g. Add to playlist needs an account); cleared on leaving it.
   const [accountNote, setAccountNote] = useState<string | null>(null);
-  // TODO(accounts): the plan should come from the signed-in account (GET /api/me). Until accounts exist it's
-  // memory only, like likes and the theme, so a reload goes back to Free.
-  const [tier, setTier] = useState<Tier>('free');
   // Nothing is stored in the browser (no cookies or local storage), so the terms show on every page load.
   const [termsAccepted, setTermsAccepted] = useState(false);
   // Songs liked during this visit. Kept in memory only (client wants zero cookies), so a reload clears it.
@@ -156,10 +152,10 @@ export function App() {
     setAccountNote(null);
   };
 
-  // TODO(playlists): saved playlists need accounts; until then Add to playlist explains that on the Account tab.
+  // TODO(playlists): saved playlists aren't built yet; until then Add to playlist explains that on the Account tab.
   const addToPlaylist = () => {
     setScreen('account');
-    setAccountNote('Playlists need an account. Accounts are coming soon.');
+    setAccountNote('Saved playlists are coming soon. They will need an account.');
   };
 
   // A forwarded link (?song=<id>) opens that song once the terms are accepted; that tap lets the browser start audio.
@@ -234,7 +230,7 @@ export function App() {
         ) : screen === 'buy' ? (
           <BuyScreen />
         ) : screen === 'account' ? (
-          <AccountScreen note={accountNote} tier={tier} onTierChange={setTier} />
+          <AccountScreen note={accountNote} />
         ) : (
           <HomeScreen
             current={current}

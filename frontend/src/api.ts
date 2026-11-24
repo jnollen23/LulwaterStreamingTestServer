@@ -18,6 +18,8 @@ export interface Track {
   aiInfo?: string;
 }
 
+import type { Tier } from './tiers';
+
 type TokenGetter = () => Promise<string | null>;
 
 /** A failed API call. `code` + `userMessage` come from the API when it has something to tell the listener. */
@@ -93,6 +95,33 @@ export async function reportListen(playId: string, seconds: number, getToken: To
 export async function likeTrack(trackId: string, likesNow: number, getToken: TokenGetter): Promise<number> {
   if (import.meta.env.DEV && import.meta.env.VITE_MOCK === '1') return likesNow + 1;
   return (await request<{ likes: number }>(`/api/tracks/${trackId}/like`, getToken, { method: 'POST' })).likes;
+}
+
+/** The signed-in listener and their plan, as the server has it. Signed out: { user: null, tier: 'free' }. */
+export interface Me {
+  user: { id: string; email?: string } | null;
+  tier: Tier;
+}
+
+async function mockMe(getToken: TokenGetter, setTo?: Tier): Promise<Me> {
+  const [{ mockMe }, { decodeToken }] = await Promise.all([import('./auth/mockCognito'), import('./auth/cognito')]);
+  const token = await getToken();
+  return mockMe(token ? decodeToken(token).email as string | undefined : undefined, setTo);
+}
+
+export async function getMe(getToken: TokenGetter): Promise<Me> {
+  if (MOCK) return mockMe(getToken);
+  return request<Me>('/api/me', getToken);
+}
+
+/** TODO(payments): pretend checkout only; sets the plan with no payment while the backend's MOCK_PAYMENTS is on. */
+export async function setPlan(tier: Tier, getToken: TokenGetter): Promise<Me> {
+  if (MOCK) return mockMe(getToken, tier);
+  return request<Me>('/api/me/plan', getToken, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ tier }),
+  });
 }
 
 export function formatDuration(ms?: number): string {
