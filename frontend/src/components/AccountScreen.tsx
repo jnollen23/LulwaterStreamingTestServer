@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { useAuth } from '../auth/AuthContext';
 import { AuthError } from '../auth/cognito';
 import { startCheckout } from '../payments';
@@ -16,20 +16,16 @@ interface Props {
   note: string | null;
 }
 
-/** Account: sign in (or create an account), the listener's plan, and the three subscriptions. */
+/**
+ * Account. Signed out: only the Sign in / Create account card; the plans stay hidden until there's an account.
+ * Signed in: the listener's plan and the three subscriptions.
+ */
 export function AccountScreen({ note }: Props) {
   const auth = useAuth();
   const { user, tier } = auth;
   const [checkout, setCheckout] = useState<Checkout | null>(null);
-  const [subscribeNote, setSubscribeNote] = useState<string | null>(null);
-  const formRef = useRef<HTMLDivElement>(null);
 
   const subscribe = async (to: Tier) => {
-    if (!user) {
-      setSubscribeNote(`Sign in or create an account first, then you can subscribe to ${TIERS[to].name}.`);
-      formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      return;
-    }
     setCheckout({ tier: to, state: 'checking' });
     const result = await startCheckout(to, auth.getToken);
     if (result.ok) {
@@ -47,36 +43,38 @@ export function AccountScreen({ note }: Props) {
 
       {!auth.enabled ? (
         <p className="card-sub">Signing in isn't available right now. Free listening works without an account.</p>
-      ) : user ? (
-        <div className="card signed-in">
-          <span className="card-sub">Signed in as</span>
-          <b className="account-email">{user.email}</b>
-        </div>
+      ) : !user ? (
+        <>
+          <p className="card-sub">Free listening doesn't need an account. Sign in or create one to see the subscription plans.</p>
+          <SignInForms />
+        </>
       ) : (
-        <div ref={formRef}>
-          {subscribeNote && <p className="warn">{subscribeNote}</p>}
-          <SignInForms onSignedIn={() => setSubscribeNote(null)} />
-        </div>
-      )}
-
-      <p className="card-sub">Your plan: <b className="plan-name">{TIERS[tier].name}</b></p>
-
-      {PAID_TIERS.map((t) => {
-        const info = TIERS[t];
-        const current = t === tier;
-        return (
-          <div key={t} className={`card plan${current ? ' current' : ''}`}>
-            <div className="plan-head"><b>{info.name}</b><span className="plan-price">${info.price}/month</span></div>
-            <ul className="checks">{info.perks.map((perk) => <li key={perk}>{perk}</li>)}</ul>
-            {current
-              ? <div className="plan-badge">Your plan</div>
-              : auth.enabled && <button className="primary-btn" onClick={() => subscribe(t)}>Subscribe to {info.name}</button>}
+        <>
+          <div className="card signed-in">
+            <span className="card-sub">Signed in as</span>
+            <b className="account-email">{user.email}</b>
           </div>
-        );
-      })}
 
-      <p className="card-sub">Free: {TIERS.free.perks.join(', ').toLowerCase()}.</p>
-      {user && <button className="outline-btn" onClick={auth.logout}>Log out</button>}
+          <p className="card-sub">Your plan: <b className="plan-name">{TIERS[tier].name}</b></p>
+
+          {PAID_TIERS.map((t) => {
+            const info = TIERS[t];
+            const current = t === tier;
+            return (
+              <div key={t} className={`card plan${current ? ' current' : ''}`}>
+                <div className="plan-head"><b>{info.name}</b><span className="plan-price">${info.price}/month</span></div>
+                <ul className="checks">{info.perks.map((perk) => <li key={perk}>{perk}</li>)}</ul>
+                {current
+                  ? <div className="plan-badge">Your plan</div>
+                  : <button className="primary-btn" onClick={() => subscribe(t)}>Subscribe to {info.name}</button>}
+              </div>
+            );
+          })}
+
+          <p className="card-sub">Free: {TIERS.free.perks.join(', ').toLowerCase()}.</p>
+          <button className="outline-btn" onClick={auth.logout}>Log out</button>
+        </>
+      )}
 
       {checkout && (
         <div className="overlay" role="dialog" aria-modal="true" aria-label="Payment">
@@ -119,7 +117,7 @@ const TITLES: Record<Step, string> = {
 };
 
 /** The signed-out forms. Big labelled fields, one thing per step, plain-language errors. */
-function SignInForms({ onSignedIn }: { onSignedIn: () => void }) {
+function SignInForms() {
   const auth = useAuth();
   const [step, setStep] = useState<Step>('signin');
   const [email, setEmail] = useState('');
@@ -157,10 +155,7 @@ function SignInForms({ onSignedIn }: { onSignedIn: () => void }) {
     }
   };
 
-  const signIn = async () => {
-    await auth.signIn(email, password);
-    onSignedIn();
-  };
+  const signIn = () => auth.signIn(email, password);
 
   const submit = {
     signin: run(signIn),
@@ -216,7 +211,19 @@ function SignInForms({ onSignedIn }: { onSignedIn: () => void }) {
 
   return (
     <form className="card auth-form" onSubmit={submit}>
-      <b className="auth-title">{TITLES[step]}</b>
+      {step === 'signin' || step === 'signup' ? (
+        // Two tabs, so creating an account is as easy to find as signing in.
+        <div className="auth-tabs" role="tablist">
+          {(['signin', 'signup'] as const).map((s) => (
+            <button key={s} type="button" role="tab" aria-selected={step === s}
+              className={step === s ? 'on' : ''} onClick={() => step !== s && goTo(s)} disabled={busy}>
+              {s === 'signin' ? 'Sign in' : 'Create account'}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <b className="auth-title">{TITLES[step]}</b>
+      )}
       {info && <p className="card-sub" role="status">{info}</p>}
 
       {(step === 'signin' || step === 'signup' || step === 'forgot') && emailField}
@@ -233,13 +240,7 @@ function SignInForms({ onSignedIn }: { onSignedIn: () => void }) {
       </button>
 
       <div className="auth-links">
-        {step === 'signin' && (
-          <>
-            <button type="button" className="link-btn" onClick={() => goTo('signup')}>New here? Create an account</button>
-            <button type="button" className="link-btn" onClick={() => goTo('forgot')}>Forgot password?</button>
-          </>
-        )}
-        {step === 'signup' && <button type="button" className="link-btn" onClick={() => goTo('signin')}>I already have an account</button>}
+        {step === 'signin' && <button type="button" className="link-btn" onClick={() => goTo('forgot')}>Forgot password?</button>}
         {step === 'confirm' && (
           <button type="button" className="link-btn" disabled={busy}
             onClick={run(async () => { await auth.resendCode(email); setInfo(`We've sent a new code to ${email.trim()}.`); })}>
